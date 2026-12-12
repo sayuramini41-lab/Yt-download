@@ -364,6 +364,80 @@ async function engineYtUltra(id, fmt, isVideo, ctx) {
 	return { url: t.url, title: data.title || data.name || id, ext: t.ext, videoOnly: isVideo && !t.muxed, audioUrl };
 }
 
+/* ================= ENGINES: Piped + Invidious (public instances; ported from Sayura-downloader) ================= */
+const PIPED_INSTANCES = [
+	"https://pipedapi.kavin.rocks", "https://pipedapi.leptons.xyz", "https://piped-api.privacy.com.de",
+	"https://pipedapi.adminforge.de", "https://api.piped.yt", "https://pipedapi.drgns.space",
+	"https://pipedapi.owo.si", "https://pipedapi.ducks.party", "https://piped-api.codespace.cz",
+	"https://pipedapi.reallyaweso.me", "https://api.piped.private.coffee", "https://pipedapi.darkness.services"
+];
+const INVIDIOUS_INSTANCES = [
+	"https://inv.nadeko.net", "https://invidious.nerdvpn.de", "https://yt.chocolatemoo53.com",
+	"https://invidious.tiekoetter.com", "https://yewtu.be", "https://invidious.privacydev.net"
+];
+const YT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+const envList = (name, base) => {
+	const custom = String(process.env[name] || "").split(",").map((x) => x.trim().replace(/\/+$/, "")).filter(Boolean);
+	return [...custom, ...base.filter((x) => !custom.includes(x))];
+};
+const isHttps = (u) => typeof u === "string" && u.startsWith("https://");
+const heightOf = (label) => { const m = String(label || "").match(/(\d{3,4})p/); return m ? Number(m[1]) : 0; };
+const closest = (list, target) => list.slice().sort((a, b) => Math.abs(a.h - target) - Math.abs(b.h - target) || b.h - a.h)[0];
+
+// first instance that succeeds wins (all tried in parallel)
+function firstOk(tasks) {
+	return new Promise((resolve, reject) => {
+		let left = tasks.length, lastErr = new Error("no instances");
+		if (!left) return reject(lastErr);
+		for (const t of tasks) t().then(resolve, (e) => { lastErr = e; if (--left === 0) reject(lastErr); });
+	});
+}
+async function getJson(url, timeout = 8000) {
+	const r = await axios.get(url, { headers: { "User-Agent": YT_UA, Accept: "application/json" }, timeout, maxContentLength: 4 * 1024 * 1024 });
+	const d = r.data;
+	if (!d || typeof d !== "object" || d.error) throw new Error(d?.error ? String(d.error).slice(0, 60) : "bad json");
+	return d;
+}
+
+async function enginePiped(id, fmt, isVideo) {
+	return firstOk(envList("PIPED_INSTANCES", PIPED_INSTANCES).map((base) => async () => {
+		const d = await getJson(`${base}/streams/${id}`);
+		if (!isVideo) {
+			const a = (d.audioStreams || []).filter((x) => isHttps(x.url))
+				.sort((x, y) => (/mp4|m4a/i.test(y.format || y.mimeType || "") - /mp4|m4a/i.test(x.format || x.mimeType || "")) || ((y.bitrate || 0) - (x.bitrate || 0)));
+			if (!a.length) throw new Error("no audio");
+			const ext = /webm|opus/i.test((a[0].format || "") + (a[0].mimeType || "")) ? "webm" : "m4a";
+			return { url: a[0].url, title: d.title, ext };
+		}
+		// videoOnly === false  => video + audio in one file
+		const v = (d.videoStreams || []).filter((x) => isHttps(x.url) && x.videoOnly === false)
+			.map((x) => ({ ...x, h: heightOf(x.quality), webm: /webm/i.test(x.format || x.mimeType || "") }));
+		if (!v.length) throw new Error("no muxed streams");
+		const mp4 = v.filter((x) => !x.webm);
+		const best = closest(mp4.length ? mp4 : v, Number(fmt) || 360);
+		return { url: best.url, title: d.title, ext: best.webm ? "webm" : "mp4" };
+	}));
+}
+
+async function engineInvidious(id, fmt, isVideo) {
+	return firstOk(envList("INVIDIOUS_INSTANCES", INVIDIOUS_INSTANCES).map((base) => async () => {
+		const d = await getJson(`${base}/api/v1/videos/${id}?local=true`);
+		if (!isVideo) {
+			const a = (d.adaptiveFormats || []).filter((x) => isHttps(x.url) && String(x.type || "").startsWith("audio/"))
+				.sort((x, y) => (/mp4/i.test(y.type) - /mp4/i.test(x.type)) || (Number(y.bitrate || 0) - Number(x.bitrate || 0)));
+			if (!a.length) throw new Error("no audio");
+			return { url: a[0].url, title: d.title, ext: /webm|opus/i.test(a[0].type) ? "webm" : "m4a" };
+		}
+		// formatStreams are progressive (audio + video together)
+		const v = (d.formatStreams || []).filter((x) => isHttps(x.url))
+			.map((x) => ({ ...x, h: heightOf(x.qualityLabel || x.resolution), webm: /webm/i.test(x.container || x.type || "") }));
+		if (!v.length) throw new Error("no progressive streams");
+		const mp4 = v.filter((x) => !x.webm);
+		const best = closest(mp4.length ? mp4 : v, Number(fmt) || 360);
+		return { url: best.url, title: d.title, ext: best.webm ? "webm" : "mp4" };
+	}));
+}
+
 /* ================= fallback chain ================= */
 // 1 මැරුනොත් 2, 2 මැරුනොත් 3 ... එහෙමම ඉස්සරහට
 // ytultra වේගවත් නිසා ඉස්සරහට ගේන්න ඕන නම් මේ ලිස්ට් එකේ තැන මාරු කරන්න
@@ -379,9 +453,13 @@ const ENGINES_AUDIO = [
 	["Nexray",          engineNexray,        40000],
 	["Cobalt",          engineCobalt,        30000],
 	["ytultra",         engineYtUltra,       35000],
+	["Piped",           enginePiped,         20000],
+	["Invidious",       engineInvidious,     20000],
 ];
 // Video: සද්දය (audio) සහිත mp4 දෙන සයිට් විතරයි. ytultra (video-only) අයින් කළා.
 const ENGINES_VIDEO = [
+	["Piped",           enginePiped,         20000],
+	["Invidious",       engineInvidious,     20000],
 	["SaveNow",         engineSaveNow,       40000],
 	["snapyt",          engineSnapyt,        30000],
 	["SaveNow-loader",  engineSaveNowLoader, 40000],
