@@ -469,6 +469,25 @@ async function ytmp4(link, quality = 360) {
 	return { status: true, engine: r.engine, id, title: r.title, quality: `${q}p`, availableQuality: video, url: r.url, filename: `${cleanTitle(r.title) || id} (${q}p).${r.ext || "mp4"}`, ...(r.videoOnly ? { videoOnly: true, audioUrl: r.audioUrl, note: "NO SOUND in url: this is a video-only stream. Merge url + audioUrl (e.g. ffmpeg -i video -i audio -c copy out.mp4)" } : {}) };
 }
 
+// ffmpeg merge සඳහා: video (mp4) + audio (m4a) links ytultra එකෙන්
+async function ytmuxSources(link, quality = 360) {
+	const id = get_id(link);
+	if (!id) return { status: false, message: "Link එක වැරදියි!" };
+	try {
+		const data = await ytultraResolve("https://www.youtube.com/watch?v=" + id, Date.now() + 40000);
+		const q = video.includes(Number(quality)) ? Number(quality) : 360;
+		const v = ytultraPick(data.medias, true, q);
+		const parsed = data.medias.map(ytultraParse).filter((p) => p.audio && isHttp(p.url));
+		parsed.sort((x, y) => (/m4a/.test(y.ext) - /m4a/.test(x.ext)) || ((y.size || 0) - (x.size || 0)));
+		const a = parsed[0];
+		if (!v.muxed && !a) return { status: false, message: "no audio stream" };
+		const title = data.title || data.name || id;
+		return { status: true, id, title, quality: `${q}p`, muxed: !!v.muxed, videoUrl: v.url, audioUrl: a?.url, audioExt: a?.ext, filename: `${cleanTitle(title) || id} (${v.resolution || q}p).mp4` };
+	} catch (e) {
+		return { status: false, message: e.message };
+	}
+}
+
 // ytultra එකේ තියෙන සේරම formats ලිස්ට් එක (දෙවෙනි කෝඩ් එකේ --list)
 async function ytlist(link) {
 	const id = get_id(link);
@@ -507,7 +526,7 @@ async function ytdownload(link, type = "mp4", quality, outDir = "yt-output") {
 	return { ...r, file };
 }
 
-module.exports = { ytmp3, ytmp4, ytlist, ytdownload, saveFile };
+module.exports = { ytmp3, ytmp4, ytlist, ytdownload, saveFile, ytmuxSources, UA };
 
 /* ================= CLI (node yt.js <url> [mp3|mp4] [quality] | --list) ================= */
 if (require.main === module) {
