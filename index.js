@@ -343,6 +343,7 @@ function ytultraPick(medias, isVideo, quality) {
 	// සද්දය තියෙන (muxed) ඒවා විතරක් තෝරන්න; නැත්නම් විතරයි video-only වලට වැටෙන්නේ
 	const muxed = v.filter((p) => p.muxed);
 	if (muxed.length) v = muxed;
+	else { const mp4 = v.filter((p) => p.ext === "mp4"); if (mp4.length) v = mp4; }
 	const target = quality ? parseInt(quality, 10) : 360;
 	let best = v[0], bestD = Infinity;
 	for (const c of v) {
@@ -354,7 +355,13 @@ function ytultraPick(medias, isVideo, quality) {
 async function engineYtUltra(id, fmt, isVideo, ctx) {
 	const data = await ytultraResolve("https://www.youtube.com/watch?v=" + id, ctx?.deadline);
 	const t = ytultraPick(data.medias, isVideo, isVideo ? fmt : null);
-	return { url: t.url, title: data.title || data.name || id, ext: t.ext, videoOnly: isVideo && !t.muxed };
+	let audioUrl;
+	if (isVideo && !t.muxed) {
+		const a = data.medias.map(ytultraParse).filter((p) => p.audio && isHttp(p.url));
+		a.sort((x, y) => (/m4a/.test(y.ext) - /m4a/.test(x.ext)) || ((y.size || 0) - (x.size || 0)));
+		audioUrl = a[0]?.url;
+	}
+	return { url: t.url, title: data.title || data.name || id, ext: t.ext, videoOnly: isVideo && !t.muxed, audioUrl };
 }
 
 /* ================= fallback chain ================= */
@@ -399,20 +406,23 @@ async function run(id, fmt, isVideo) {
 async function run0(id, fmt, isVideo) {
 	const reasons = [];
 	const deadline = Date.now() + BUDGET_MS;
+	let fallback = null; // video-only (no sound) result, used only if nothing better is found
 	for (const [name, fn, ms] of (isVideo ? ENGINES_VIDEO : ENGINES_AUDIO)) {
 		const left = deadline - Date.now();
 		if (left < 2500) { reasons.push(`${name}: skipped (time budget)`); continue; }
 		try {
 			const r = await withTimeout(fn(id, fmt, isVideo, { deadline }), Math.min(ms, left), name);
 			if (!isHttp(r?.url)) throw new Error("empty url");
-			return { ok: true, engine: name, url: r.url, title: r.title || id, ext: r.ext, videoOnly: !!r.videoOnly };
+			const out = { ok: true, engine: name, url: r.url, title: r.title || id, ext: r.ext, videoOnly: !!r.videoOnly, audioUrl: r.audioUrl };
+			if (out.videoOnly) { fallback = fallback || out; reasons.push(`${name}: video-only, trying others for a version with sound`); continue; }
+			return out;
 		} catch (e) {
 			const why = e?.response?.status ? "HTTP " + e.response.status : e?.message || String(e);
 			console.log(`[yt] ${name} failed: ${why}`);
 			reasons.push(`${name}: ${String(why).slice(0, 80)}`);
 		}
 	}
-	return { ok: false, reasons };
+	return fallback ? { ...fallback, reasons } : { ok: false, reasons };
 }
 
 /* ================= public ================= */
@@ -432,7 +442,7 @@ async function ytmp4(link, quality = 360) {
 	const q = video.includes(Number(quality)) ? Number(quality) : 360;
 	const r = await run(id, q, true);
 	if (!r.ok) return { status: false, message: "සේරම server fail වුණා", reasons: r.reasons };
-	return { status: true, engine: r.engine, id, title: r.title, quality: `${q}p`, availableQuality: video, url: r.url, filename: `${cleanTitle(r.title) || id} (${q}p).${r.ext || "mp4"}`, ...(r.videoOnly ? { note: "video-only stream (no audio) - no muxed format was offered" } : {}) };
+	return { status: true, engine: r.engine, id, title: r.title, quality: `${q}p`, availableQuality: video, url: r.url, filename: `${cleanTitle(r.title) || id} (${q}p).${r.ext || "mp4"}`, ...(r.videoOnly ? { videoOnly: true, audioUrl: r.audioUrl, note: "NO SOUND in url: this is a video-only stream. Merge url + audioUrl (e.g. ffmpeg -i video -i audio -c copy out.mp4)" } : {}) };
 }
 
 // ytultra එකේ තියෙන සේරම formats ලිස්ට් එක (දෙවෙනි කෝඩ් එකේ --list)
