@@ -16,6 +16,7 @@ const UA = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Geck
 const isHttp = (u) => typeof u === "string" && /^https?:\/\//i.test(u);
 const withTimeout = (p, ms, name) =>
 	Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(name + " timeout")), ms))]);
+const cleanTitle = (t) => String(t || "").replace(/[\\/:*?\"<>|\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 150);
 const safeName = (s) => String(s).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100);
 
 const audio = ["mp3", "m4a", "aac", "opus", "ogg", "wav", "flac"];
@@ -292,21 +293,34 @@ const YU_H = {
 	"Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7"
 };
 
-async function ytultraResolve(videoUrl) {
-	const { data, status } = await axios.post(YU_API, { url: videoUrl }, {
-		headers: YU_H, timeout: 30000, validateStatus: (s) => s < 500
-	});
-	if (status !== 200) throw new Error(`status ${status}`);
-	if (!data || data.code !== "0000") throw new Error(`api fail: ${data?.msg || "unknown"}`);
-	if (!data.data?.medias?.length) throw new Error("no medias in response");
-	return data.data;
+async function ytultraResolve(videoUrl, deadline) {
+	// "Additional video processing is required. Please wait" => server still preparing; retry until ready
+	const end = deadline || Date.now() + 40000;
+	let lastMsg = "unknown";
+	for (let i = 0; i < 12; i++) {
+		const { data, status } = await axios.post(YU_API, { url: videoUrl }, {
+			headers: YU_H, timeout: 20000, validateStatus: (s) => s < 500
+		});
+		if (status === 200 && data && data.code === "0000" && data.data?.medias?.length) return data.data;
+		lastMsg = data?.msg || (status !== 200 ? "status " + status : "no medias in response");
+		const waiting = /process|wait|later|try again|busy/i.test(lastMsg);
+		if (!waiting || Date.now() + 3500 > end) break;
+		await sleep(3000);
+	}
+	throw new Error("api fail: " + lastMsg);
 }
 function ytultraParse(m) {
 	const f = m.format || "";
 	const resMatch = f.match(/(\d{3,4})p/);
 	const extMatch = f.match(/\.(mp4|webm|m4a|weba|mp3)/);
 	const isAudio = /\.(m4a|weba|mp3)/.test(extMatch?.[0] || "");
+	const itag = Number((String(m.url || "").match(/[?&]itag=(\d+)/) || [])[1]) || null;
+	const MUXED_ITAGS = [18, 22, 37, 59, 78, 43, 44, 45, 46]; // video + audio in one file
+	const videoOnlyLabel = /video\s*only|no\s*audio|without\s*audio|mute/i.test(f);
+	const muxedLabel = /with\s*audio|\+\s*audio|video\s*\+\s*audio/i.test(f);
 	return {
+		muxed: !isAudio && !videoOnlyLabel && (muxedLabel || MUXED_ITAGS.includes(itag) || m.audioQuality != null || m.hasAudio === true),
+		itag,
 		resolution: resMatch ? parseInt(resMatch[1], 10) : null,
 		ext: extMatch ? extMatch[1] : null,
 		audio: isAudio,
@@ -324,12 +338,12 @@ function ytultraPick(medias, isVideo, quality) {
 		a.sort((x, y) => (/mp3|m4a/.test(y.ext) - /mp3|m4a/.test(x.ext)) || ((y.size || 0) - (x.size || 0)));
 		return a[0];
 	}
-	const v = parsed.filter((p) => !p.audio && p.resolution);
+	let v = parsed.filter((p) => !p.audio && p.resolution);
 	if (!v.length) throw new Error("no video format");
-	v.sort((x, y) => (y.resolution || 0) - (x.resolution || 0));
-	if (!quality) return v[0];
-	const target = parseInt(quality, 10);
-	// ඉල්ලපු quality එකට ළඟම එක; ඒවා අතරින් mp4 ප්‍රමුඛතාව
+	// සද්දය තියෙන (muxed) ඒවා විතරක් තෝරන්න; නැත්නම් විතරයි video-only වලට වැටෙන්නේ
+	const muxed = v.filter((p) => p.muxed);
+	if (muxed.length) v = muxed;
+	const target = quality ? parseInt(quality, 10) : 360;
 	let best = v[0], bestD = Infinity;
 	for (const c of v) {
 		const d = Math.abs(c.resolution - target) + (c.ext === "mp4" ? 0 : 0.5);
@@ -337,16 +351,17 @@ function ytultraPick(medias, isVideo, quality) {
 	}
 	return best;
 }
-async function engineYtUltra(id, fmt, isVideo) {
-	const data = await ytultraResolve("https://www.youtube.com/watch?v=" + id);
+async function engineYtUltra(id, fmt, isVideo, ctx) {
+	const data = await ytultraResolve("https://www.youtube.com/watch?v=" + id, ctx?.deadline);
 	const t = ytultraPick(data.medias, isVideo, isVideo ? fmt : null);
-	return { url: t.url, title: data.title || data.name || id, ext: t.ext };
+	return { url: t.url, title: data.title || data.name || id, ext: t.ext, videoOnly: isVideo && !t.muxed };
 }
 
 /* ================= fallback chain ================= */
 // 1 මැරුනොත් 2, 2 මැරුනොත් 3 ... එහෙමම ඉස්සරහට
 // ytultra වේගවත් නිසා ඉස්සරහට ගේන්න ඕන නම් මේ ලිස්ට් එකේ තැන මාරු කරන්න
-const ENGINES = [
+// Audio: පරණ පිළිවෙලමයි (mp3 දැනටමත් වැඩ)
+const ENGINES_AUDIO = [
 	["SaveNow",         engineSaveNow,       40000],
 	["yttowav",         engineYttowav,       45000],
 	["snapyt",          engineSnapyt,        40000],
@@ -358,6 +373,19 @@ const ENGINES = [
 	["Cobalt",          engineCobalt,        30000],
 	["ytultra",         engineYtUltra,       35000],
 ];
+// Video: Vercel IP වලට 403 දෙන ඒවා පස්සට; ytultra (retry එක්ක) මුලට; audio-only ඒවා අයින්
+const ENGINES_VIDEO = [
+	["ytultra",         engineYtUltra,       40000],
+	["SaveNow",         engineSaveNow,       30000],
+	["snapyt",          engineSnapyt,        25000],
+	["SaveNow-loader",  engineSaveNowLoader, 30000],
+	["ytmp3.mobi",      engineYtmp3Mobi,     30000],
+	["API Cloud",       engineApiCloud,      30000],
+	["Nexray",          engineNexray,        20000],
+	["Cobalt",          engineCobalt,        15000],
+];
+// Vercel function timeout එකට කලින් නවතින්න (vercel.json maxDuration 60 ට වඩා අඩු)
+const BUDGET_MS = Number(process.env.YT_BUDGET_MS) || 52000;
 
 const CACHE = new Map();
 async function run(id, fmt, isVideo) {
@@ -370,15 +398,18 @@ async function run(id, fmt, isVideo) {
 }
 async function run0(id, fmt, isVideo) {
 	const reasons = [];
-	for (const [name, fn, ms] of ENGINES) {
+	const deadline = Date.now() + BUDGET_MS;
+	for (const [name, fn, ms] of (isVideo ? ENGINES_VIDEO : ENGINES_AUDIO)) {
+		const left = deadline - Date.now();
+		if (left < 2500) { reasons.push(`${name}: skipped (time budget)`); continue; }
 		try {
-			const r = await withTimeout(fn(id, fmt, isVideo), ms, name);
+			const r = await withTimeout(fn(id, fmt, isVideo, { deadline }), Math.min(ms, left), name);
 			if (!isHttp(r?.url)) throw new Error("empty url");
-			return { ok: true, engine: name, url: r.url, title: r.title || id, ext: r.ext };
+			return { ok: true, engine: name, url: r.url, title: r.title || id, ext: r.ext, videoOnly: !!r.videoOnly };
 		} catch (e) {
 			const why = e?.response?.status ? "HTTP " + e.response.status : e?.message || String(e);
 			console.log(`[yt] ${name} failed: ${why}`);
-			reasons.push(`${name}: ${String(why).slice(0, 60)}`);
+			reasons.push(`${name}: ${String(why).slice(0, 80)}`);
 		}
 	}
 	return { ok: false, reasons };
@@ -392,7 +423,7 @@ async function ytmp3(link, format = "mp3") {
 	const r = await run(id, f, false);
 	if (!r.ok) return { status: false, message: "සේරම server fail වුණා", reasons: r.reasons };
 	const ext = r.ext || f;
-	return { status: true, engine: r.engine, id, title: r.title, quality: f, availableQuality: audio, url: r.url, filename: `${r.title}.${ext}` };
+	return { status: true, engine: r.engine, id, title: r.title, quality: f, availableQuality: audio, url: r.url, filename: `${cleanTitle(r.title) || id}.${ext}` };
 }
 
 async function ytmp4(link, quality = 360) {
@@ -401,7 +432,7 @@ async function ytmp4(link, quality = 360) {
 	const q = video.includes(Number(quality)) ? Number(quality) : 360;
 	const r = await run(id, q, true);
 	if (!r.ok) return { status: false, message: "සේරම server fail වුණා", reasons: r.reasons };
-	return { status: true, engine: r.engine, id, title: r.title, quality: `${q}p`, availableQuality: video, url: r.url, filename: `${r.title} (${q}p).${r.ext || "mp4"}` };
+	return { status: true, engine: r.engine, id, title: r.title, quality: `${q}p`, availableQuality: video, url: r.url, filename: `${cleanTitle(r.title) || id} (${q}p).${r.ext || "mp4"}`, ...(r.videoOnly ? { note: "video-only stream (no audio) - no muxed format was offered" } : {}) };
 }
 
 // ytultra එකේ තියෙන සේරම formats ලිස්ට් එක (දෙවෙනි කෝඩ් එකේ --list)
@@ -411,7 +442,7 @@ async function ytlist(link) {
 	try {
 		const data = await ytultraResolve("https://www.youtube.com/watch?v=" + id);
 		const formats = data.medias.map(ytultraParse).filter((p) => p.url).map((p, i) => ({
-			index: i + 1, audio: p.audio, resolution: p.resolution, ext: p.ext, size: p.size, label: p.label, url: p.url
+			index: i + 1, audio: p.audio, muxed: p.muxed, itag: p.itag, resolution: p.resolution, ext: p.ext, size: p.size, label: p.label, url: p.url
 		}));
 		return { status: true, id, thumbnail: data.imageUrl, count: formats.length, formats };
 	} catch (e) {
