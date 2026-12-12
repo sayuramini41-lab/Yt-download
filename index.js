@@ -380,16 +380,15 @@ const ENGINES_AUDIO = [
 	["Cobalt",          engineCobalt,        30000],
 	["ytultra",         engineYtUltra,       35000],
 ];
-// Video: Vercel IP වලට 403 දෙන ඒවා පස්සට; ytultra (retry එක්ක) මුලට; audio-only ඒවා අයින්
+// Video: සද්දය (audio) සහිත mp4 දෙන සයිට් විතරයි. ytultra (video-only) අයින් කළා.
 const ENGINES_VIDEO = [
-	["ytultra",         engineYtUltra,       40000],
-	["SaveNow",         engineSaveNow,       30000],
-	["snapyt",          engineSnapyt,        25000],
-	["SaveNow-loader",  engineSaveNowLoader, 30000],
-	["ytmp3.mobi",      engineYtmp3Mobi,     30000],
-	["API Cloud",       engineApiCloud,      30000],
-	["Nexray",          engineNexray,        20000],
-	["Cobalt",          engineCobalt,        15000],
+	["SaveNow",         engineSaveNow,       40000],
+	["snapyt",          engineSnapyt,        30000],
+	["SaveNow-loader",  engineSaveNowLoader, 40000],
+	["ytmp3.mobi",      engineYtmp3Mobi,     40000],
+	["API Cloud",       engineApiCloud,      40000],
+	["Nexray",          engineNexray,        30000],
+	["Cobalt",          engineCobalt,        20000],
 ];
 // Vercel function timeout එකට කලින් නවතින්න (vercel.json maxDuration 60 ට වඩා අඩු)
 const BUDGET_MS = Number(process.env.YT_BUDGET_MS) || 52000;
