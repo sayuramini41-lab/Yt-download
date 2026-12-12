@@ -380,16 +380,15 @@ const ENGINES_AUDIO = [
 	["Cobalt",          engineCobalt,        30000],
 	["ytultra",         engineYtUltra,       35000],
 ];
-// Video: Vercel IP වලට 403 දෙන ඒවා පස්සට; ytultra (retry එක්ක) මුලට; audio-only ඒවා අයින්
+// Video: සද්දය (audio) සහිත mp4 දෙන සයිට් විතරයි. ytultra (video-only) අයින් කළා.
 const ENGINES_VIDEO = [
-	["ytultra",         engineYtUltra,       40000],
-	["SaveNow",         engineSaveNow,       30000],
-	["snapyt",          engineSnapyt,        25000],
-	["SaveNow-loader",  engineSaveNowLoader, 30000],
-	["ytmp3.mobi",      engineYtmp3Mobi,     30000],
-	["API Cloud",       engineApiCloud,      30000],
-	["Nexray",          engineNexray,        20000],
-	["Cobalt",          engineCobalt,        15000],
+	["SaveNow",         engineSaveNow,       40000],
+	["snapyt",          engineSnapyt,        30000],
+	["SaveNow-loader",  engineSaveNowLoader, 40000],
+	["ytmp3.mobi",      engineYtmp3Mobi,     40000],
+	["API Cloud",       engineApiCloud,      40000],
+	["Nexray",          engineNexray,        30000],
+	["Cobalt",          engineCobalt,        20000],
 ];
 // Vercel function timeout එකට කලින් නවතින්න (vercel.json maxDuration 60 ට වඩා අඩු)
 const BUDGET_MS = Number(process.env.YT_BUDGET_MS) || 52000;
@@ -399,9 +398,34 @@ async function run(id, fmt, isVideo) {
 	const key = `${id}|${fmt}|${isVideo}`;
 	const hit = CACHE.get(key);
 	if (hit && Date.now() - hit.t < 300000) return hit.v;
-	const out = await run0(id, fmt, isVideo);
+	const out = isVideo ? await runVideo(id, fmt) : await run0(id, fmt, isVideo);
 	if (out.ok) { if (CACHE.size > 200) CACHE.delete(CACHE.keys().next().value); CACHE.set(key, { t: Date.now(), v: out }); }
 	return out;
+}
+// Video: සද්දය (audio) සහිත mp4 දෙන සයිට් ඔක්කොම එකවර check කරනවා.
+// ඒවායින් එකක් හරි ආවොත් ඒක ගන්නවා. ඔක්කොම fail නම් විතරයි ytultra (video-only) එක දෙන්නේ.
+const FALLBACK_GRACE_MS = 12000; // video-only එකක් ලැබුණාට පස්සේ අනිත් ඒවාට දෙන අමතර කාලය
+function runVideo(id, fmt) {
+	const deadline = Date.now() + BUDGET_MS;
+	const reasons = [];
+	return new Promise((resolve) => {
+		let pending = ENGINES_VIDEO.length, done = false, fallback = null, graceTimer = null;
+		const finish = (out) => { if (done) return; done = true; clearTimeout(graceTimer); resolve(out); };
+		const settle = () => { if (--pending === 0) finish(fallback ? { ...fallback, reasons } : { ok: false, reasons }); };
+		for (const [name, fn, ms] of ENGINES_VIDEO) {
+			withTimeout(fn(id, fmt, true, { deadline }), Math.min(ms, BUDGET_MS), name).then((r) => {
+				if (!isHttp(r?.url)) throw new Error("empty url");
+				const out = { ok: true, engine: name, url: r.url, title: r.title || id, ext: r.ext, videoOnly: !!r.videoOnly, audioUrl: r.audioUrl };
+				if (!out.videoOnly) return finish(out); // සද්දය තියෙන එක - හොඳම
+				reasons.push(`${name}: video-only (waiting for a version with sound)`);
+				if (!fallback) { fallback = out; graceTimer = setTimeout(() => finish({ ...fallback, reasons }), FALLBACK_GRACE_MS); }
+			}).catch((e) => {
+				const why = e?.response?.status ? "HTTP " + e.response.status : e?.message || String(e);
+				console.log(`[yt] ${name} failed: ${why}`);
+				reasons.push(`${name}: ${String(why).slice(0, 80)}`);
+			}).finally(settle);
+		}
+	});
 }
 async function run0(id, fmt, isVideo) {
 	const reasons = [];
