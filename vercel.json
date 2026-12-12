@@ -1,5 +1,8 @@
 {
   "functions": {
-    "api/*.js": { "maxDuration": 60 }
+    "api/ytmux.js": { "maxDuration": 60, "memory": 1024, "includeFiles": "node_modules/ffmpeg-static/ffmpeg" },
+    "api/ytmp3.js": { "maxDuration": 60 },
+    "api/ytmp4.js": { "maxDuration": 60 },
+    "api/ytlist.js": { "maxDuration": 60 }
   }
 }
