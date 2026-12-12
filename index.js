@@ -196,7 +196,9 @@ async function engineYttowav(id, fmt, isVideo) {
 		const dl = p.download_url || p.url;
 		if (dl && (p.status === "done" || p.status === "completed" || p.success === true)) {
 			let u = dl.startsWith("http") ? dl : "https://api.yttowav.net" + dl;
-			if (!u.includes("title=")) u += (u.includes("?") ? "&" : "?") + "title=" + encodeURIComponent(title);
+			// ASCII-safe title only (emoji, "/" and Sinhala letters triggered the site's firewall)
+			const asciiTitle = String(title).replace(/[^A-Za-z0-9 ._-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+			if (asciiTitle && !u.includes("title=")) u += (u.includes("?") ? "&" : "?") + "title=" + encodeURIComponent(asciiTitle);
 			return { url: u, title };
 		}
 		await sleep(800);
@@ -443,6 +445,7 @@ async function engineInvidious(id, fmt, isVideo) {
 // ytultra වේගවත් නිසා ඉස්සරහට ගේන්න ඕන නම් මේ ලිස්ට් එකේ තැන මාරු කරන්න
 // Audio: පරණ පිළිවෙලමයි (mp3 දැනටමත් වැඩ)
 const ENGINES_AUDIO = [
+	["ytultra",         engineYtUltra,       35000],
 	["SaveNow",         engineSaveNow,       40000],
 	["yttowav",         engineYttowav,       45000],
 	["snapyt",          engineSnapyt,        40000],
@@ -452,7 +455,6 @@ const ENGINES_AUDIO = [
 	["Azbry",           engineAzbry,         60000],
 	["Nexray",          engineNexray,        40000],
 	["Cobalt",          engineCobalt,        30000],
-	["ytultra",         engineYtUltra,       35000],
 	["Piped",           enginePiped,         20000],
 	["Invidious",       engineInvidious,     20000],
 ];
@@ -575,7 +577,7 @@ async function ytlist(link) {
 		const formats = data.medias.map(ytultraParse).filter((p) => p.url).map((p, i) => ({
 			index: i + 1, audio: p.audio, muxed: p.muxed, itag: p.itag, resolution: p.resolution, ext: p.ext, size: p.size, label: p.label, url: p.url
 		}));
-		return { status: true, id, thumbnail: data.imageUrl, count: formats.length, formats };
+		return { status: true, id, title: data.title || data.name || id, duration: data.duration ?? data.lengthSeconds ?? null, thumbnail: data.imageUrl, count: formats.length, formats };
 	} catch (e) {
 		return { status: false, message: e.message };
 	}
