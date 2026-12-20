@@ -474,11 +474,11 @@ const ENGINES_VIDEO = [
 const BUDGET_MS = Number(process.env.YT_BUDGET_MS) || 52000;
 
 const CACHE = new Map();
-async function run(id, fmt, isVideo) {
-	const key = `${id}|${fmt}|${isVideo}`;
+async function run(id, fmt, isVideo, skip = []) {
+	const key = `${id}|${fmt}|${isVideo}|${skip.join(",")}`;
 	const hit = CACHE.get(key);
 	if (hit && Date.now() - hit.t < 300000) return hit.v;
-	const out = isVideo ? await runVideo(id, fmt) : await run0(id, fmt, isVideo);
+	const out = isVideo ? await runVideo(id, fmt) : await run0(id, fmt, isVideo, skip);
 	if (out.ok) { if (CACHE.size > 200) CACHE.delete(CACHE.keys().next().value); CACHE.set(key, { t: Date.now(), v: out }); }
 	return out;
 }
@@ -507,11 +507,12 @@ function runVideo(id, fmt) {
 		}
 	});
 }
-async function run0(id, fmt, isVideo) {
+async function run0(id, fmt, isVideo, skip = []) {
 	const reasons = [];
 	const deadline = Date.now() + BUDGET_MS;
 	let fallback = null; // video-only (no sound) result, used only if nothing better is found
 	for (const [name, fn, ms] of (isVideo ? ENGINES_VIDEO : ENGINES_AUDIO)) {
+		if (skip.includes(name)) continue;
 		const left = deadline - Date.now();
 		if (left < 2500) { reasons.push(`${name}: skipped (time budget)`); continue; }
 		try {
@@ -530,11 +531,11 @@ async function run0(id, fmt, isVideo) {
 }
 
 /* ================= public ================= */
-async function ytmp3(link, format = "mp3") {
+async function ytmp3(link, format = "mp3", skip = []) {
 	const id = get_id(link);
 	if (!id) return { status: false, message: "Link එක වැරදියි!" };
 	const f = audio.includes(String(format).toLowerCase()) ? String(format).toLowerCase() : "mp3";
-	const r = await run(id, f, false);
+	const r = await run(id, f, false, skip);
 	if (!r.ok) return { status: false, message: "සේරම server fail වුණා", reasons: r.reasons };
 	const ext = r.ext || f;
 	return { status: true, engine: r.engine, id, title: r.title, quality: f, availableQuality: audio, url: r.url, filename: `${cleanTitle(r.title) || id}.${ext}` };
